@@ -8,5 +8,7 @@ service cityman-ims-profile /vendor/bin/cityman-ims-profile
     oneshot
     disabled
 
-on property:init.svc.qmuxd=running
+# Vendor init files cannot trigger on init.svc.* once SELinux is enforcing:
+# start it once the boot is over, when qmuxd is surely up.
+on property:sys.boot_completed=1
     start cityman-ims-profile
