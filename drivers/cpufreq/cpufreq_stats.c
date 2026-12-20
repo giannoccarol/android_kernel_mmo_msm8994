@@ -57,6 +57,8 @@ struct cpufreq_stats {
 	unsigned int state_num;
 	atomic_t cpu_freq_i;
 	atomic_t all_freq_i;
+	atomic_t uid_freq_i;
+	int uid_cluster;
 	u64 *time_in_state;
 	unsigned int *freq_table;
 #ifdef CONFIG_CPU_FREQ_STAT_DETAILS
@@ -83,6 +85,33 @@ struct all_freq_table {
 
 static struct all_freq_table *all_freq_table;
 static bool cpufreq_all_freq_init;
+
+/*
+ * Per-uid times (/proc/uid_time_in_state and friends) are kept per cluster,
+ * the layout Android 9 and later expect: the header lists the frequencies of
+ * each policy in CPU order, each list strictly increasing, and every uid line
+ * has one value per listed frequency. A frequency shared by two clusters is
+ * listed once per cluster. Clusters are added when their policy is created
+ * (the A57 cluster of the Lumia 950 XL comes online late in boot), so the
+ * times of a uid are stored in creation order and printed in CPU order. The
+ * files stay empty until every possible CPU belongs to a known cluster, so a
+ * reader never caches a partial header.
+ */
+#define UID_MAX_CLUSTERS 8
+#define UID_MAX_CLUSTER_FREQS 64
+struct uid_freq_cluster {
+	unsigned int first_cpu;
+	unsigned int offset;
+	unsigned int count;
+	struct cpumask cpus;
+	unsigned int freqs[UID_MAX_CLUSTER_FREQS];
+};
+static struct uid_freq_cluster uid_clusters[UID_MAX_CLUSTERS];
+static unsigned int uid_nr_clusters;
+static unsigned int uid_layout_size;
+static struct cpumask uid_layout_cpus;
+static bool uid_layout_complete;
+static DEFINE_PER_CPU(int, uid_cpu_cluster) = -1;
 static struct proc_dir_entry *uid_cpupower;
 /* STOPSHIP: uid_cpupower_enable is used to enable/disable concurrent_*_time
  * This varible will be used in P/H experiments and should be removed before
@@ -146,7 +175,7 @@ static struct uid_entry *find_or_register_uid(uid_t uid)
 {
 	struct uid_entry *uid_entry, *temp;
 	atomic64_t *times;
-	unsigned int max_state = READ_ONCE(all_freq_table->table_size);
+	unsigned int max_state = READ_ONCE(uid_layout_size);
 	size_t alloc_size = sizeof(*uid_entry) + max_state *
 		sizeof(uid_entry->time_in_state[0]);
 
@@ -192,10 +221,38 @@ static struct uid_entry *find_or_register_uid(uid_t uid)
 	return uid_entry;
 }
 
+/* Cluster indexes in CPU order; 0 until every possible CPU is covered. */
+static unsigned int uid_cluster_order(unsigned int *order)
+{
+	unsigned int n, i, j, k;
+
+	if (!READ_ONCE(uid_layout_complete))
+		return 0;
+	smp_rmb();
+	n = READ_ONCE(uid_nr_clusters);
+	for (i = 0; i < n; i++)
+		order[i] = i;
+	for (i = 1; i < n; i++) {
+		for (j = i; j > 0 && uid_clusters[order[j - 1]].first_cpu >
+				uid_clusters[order[j]].first_cpu; j--) {
+			k = order[j];
+			order[j] = order[j - 1];
+			order[j - 1] = k;
+		}
+	}
+	return n;
+}
+
+/* A uid registered before a cluster appeared has a shorter array. */
+static u64 uid_time_at(struct uid_entry *uid_entry, unsigned int idx)
+{
+	return idx < uid_entry->max_states ? uid_entry->time_in_state[idx] : 0;
+}
+
 static int single_uid_time_in_state_show(struct seq_file *m, void  *ptr)
 {
+	unsigned int order[UID_MAX_CLUSTERS], n, c, j;
 	struct uid_entry *uid_entry;
-	unsigned int i;
 	u64 time;
 	uid_t uid = from_kuid_munged(current_user_ns(), *(kuid_t *)m->private);
 
@@ -212,9 +269,15 @@ static int single_uid_time_in_state_show(struct seq_file *m, void  *ptr)
 		return 0;
 	}
 
-	for (i = 0; i < uid_entry->max_states; ++i) {
-		time = cputime_to_clock_t(uid_entry->time_in_state[i]);
-		seq_write(m, &time, sizeof(time));
+	n = uid_cluster_order(order);
+	for (c = 0; c < n; c++) {
+		struct uid_freq_cluster *cl = &uid_clusters[order[c]];
+
+		for (j = 0; j < cl->count; j++) {
+			time = cputime_to_clock_t(
+				uid_time_at(uid_entry, cl->offset + j));
+			seq_write(m, &time, sizeof(time));
+		}
 	}
 
 	rcu_read_unlock();
@@ -248,30 +311,41 @@ static void uid_seq_stop(struct seq_file *seq, void *v) { }
 static int uid_time_in_state_seq_show(struct seq_file *m, void *v)
 {
 	struct uid_entry *uid_entry;
-	int i;
+	unsigned int order[UID_MAX_CLUSTERS], n, c, j;
 
 	if (!all_freq_table || !cpufreq_all_freq_init)
 		return 0;
 
+	n = uid_cluster_order(order);
+	if (!n)
+		return 0;
+
 	if (v == uid_hash_table) {
 		seq_puts(m, "uid:");
-		for (i = 0; i < all_freq_table->table_size; ++i)
-			seq_printf(m, " %d", all_freq_table->freq_table[i]);
+		for (c = 0; c < n; c++) {
+			struct uid_freq_cluster *cl = &uid_clusters[order[c]];
+
+			for (j = 0; j < cl->count; j++)
+				seq_printf(m, " %u", cl->freqs[j]);
+		}
 		seq_putc(m, '\n');
 	}
 
 	rcu_read_lock();
 
 	hlist_for_each_entry_rcu(uid_entry, (struct hlist_head *)v, hash) {
-		if (uid_entry->max_states)
-			seq_printf(m, "%d:", uid_entry->uid);
+		if (!uid_entry->max_states)
+			continue;
+		seq_printf(m, "%d:", uid_entry->uid);
+		for (c = 0; c < n; c++) {
+			struct uid_freq_cluster *cl = &uid_clusters[order[c]];
 
-		for (i = 0; i < uid_entry->max_states; ++i) {
-			seq_printf(m, " %lu", (unsigned long)cputime_to_clock_t(
-					   uid_entry->time_in_state[i]));
+			for (j = 0; j < cl->count; j++)
+				seq_printf(m, " %lu", (unsigned long)
+					cputime_to_clock_t(uid_time_at(
+						uid_entry, cl->offset + j)));
 		}
-		if (uid_entry->max_states)
-			seq_putc(m, '\n');
+		seq_putc(m, '\n');
 	}
 
 	rcu_read_unlock();
@@ -288,12 +362,17 @@ static int uid_time_in_state_seq_show(struct seq_file *m, void *v)
 static int time_in_state_seq_show(struct seq_file *m, void *v)
 {
 	struct uid_entry *uid_entry;
-	u32 cpufreq_max_states = all_freq_table->table_size;
+	unsigned int order[UID_MAX_CLUSTERS], n, c, j;
+	u32 cpufreq_max_states;
 	u32 uid, time;
-	int i;
 
 	if (!cpufreq_all_freq_init)
 		return 0;
+
+	n = uid_cluster_order(order);
+	if (!n)
+		return 0;
+	cpufreq_max_states = READ_ONCE(uid_layout_size);
 
 	if (v == uid_hash_table)
 		seq_write(m, &cpufreq_max_states, sizeof(cpufreq_max_states));
@@ -301,15 +380,19 @@ static int time_in_state_seq_show(struct seq_file *m, void *v)
 	rcu_read_lock();
 
 	hlist_for_each_entry_rcu(uid_entry, (struct hlist_head *)v, hash) {
-		if (uid_entry->max_states) {
-			uid = (u32) uid_entry->uid;
-			seq_write(m, &uid, sizeof(uid));
-		}
+		if (!uid_entry->max_states)
+			continue;
+		uid = (u32) uid_entry->uid;
+		seq_write(m, &uid, sizeof(uid));
 
-		for (i = 0; i < uid_entry->max_states; ++i) {
-			time = (u32)
-				cputime_to_clock_t(uid_entry->time_in_state[i]);
-			seq_write(m, &time, sizeof(time));
+		for (c = 0; c < n; c++) {
+			struct uid_freq_cluster *cl = &uid_clusters[order[c]];
+
+			for (j = 0; j < cl->count; j++) {
+				time = (u32) cputime_to_clock_t(uid_time_at(
+						uid_entry, cl->offset + j));
+				seq_write(m, &time, sizeof(time));
+			}
 		}
 	}
 
@@ -653,6 +736,8 @@ void acct_update_power(struct task_struct *task, cputime_t cputime) {
 	unsigned int cpu_num, curr;
 	int cpu_freq_i;
 	int all_freq_i;
+	int uid_freq_i;
+	int cluster;
 	unsigned int active_cpu_cnt = 0;
 	unsigned int policy_cpu_cnt = 0;
 	unsigned int policy_first_cpu;
@@ -668,10 +753,27 @@ void acct_update_power(struct task_struct *task, cputime_t cputime) {
 	cpu_num = task_cpu(task);
 	spin_lock_irqsave(&cpufreq_stats_table_lock, stl_flags);
 	stats = per_cpu(cpufreq_stats_table, cpu_num);
+	if (!stats) {
+		/*
+		 * Only the policy CPU of a cluster has a stats table: charge the
+		 * time of the other CPUs of the cluster to it, or most of the
+		 * CPU time of the phone is never counted.
+		 */
+		cluster = per_cpu(uid_cpu_cluster, cpu_num);
+		if (cluster >= 0) {
+			for_each_cpu(cpu, &uid_clusters[cluster].cpus) {
+				stats = per_cpu(cpufreq_stats_table, cpu);
+				if (stats)
+					break;
+			}
+		}
+		cpu = 0;
+	}
 	if (!stats)
 		goto out;
 
 	all_freq_i = atomic_read(&stats->all_freq_i);
+	uid_freq_i = atomic_read(&stats->uid_freq_i);
 
 	/* This function is called from a different context
 	 * Interruptions in between reads/assignements are ok
@@ -690,8 +792,9 @@ void acct_update_power(struct task_struct *task, cputime_t cputime) {
 
 	spin_lock_irqsave(&uid_lock, flags);
 	uid_entry = find_or_register_uid(uid);
-	if (uid_entry && all_freq_i < uid_entry->max_states)
-		uid_entry->time_in_state[all_freq_i] += cputime;
+	if (uid_entry && uid_freq_i >= 0 &&
+	    uid_freq_i < (int)uid_entry->max_states)
+		uid_entry->time_in_state[uid_freq_i] += cputime;
 	spin_unlock_irqrestore(&uid_lock, flags);
 
 	if (uid_cpupower_enable) {
@@ -745,7 +848,7 @@ void acct_update_power(struct task_struct *task, cputime_t cputime) {
 		goto out;
 
 	cpu_freq_i = atomic_read(&stats->cpu_freq_i);
-	if (cpu_freq_i == -1)
+	if (cpu_freq_i == -1 || cpu_freq_i >= powerstats->state_num)
 		goto out;
 
 	curr = powerstats->curr[cpu_freq_i];
@@ -965,6 +1068,69 @@ static void cpufreq_powerstats_free(void)
 	}
 }
 
+/* Index of freq in the per-uid times of a cluster, or -1. */
+static int uid_freq_index(int cluster, unsigned int freq)
+{
+	unsigned int j;
+
+	if (cluster < 0)
+		return -1;
+	for (j = 0; j < uid_clusters[cluster].count; j++)
+		if (uid_clusters[cluster].freqs[j] == freq)
+			return uid_clusters[cluster].offset + j;
+	return -1;
+}
+
+/* Find or add the cluster of a policy for the per-uid times. */
+static int uid_register_cluster(struct cpufreq_policy *policy,
+		struct cpufreq_stats *stat)
+{
+	unsigned int first = cpumask_first(policy->related_cpus);
+	struct uid_freq_cluster *cl;
+	unsigned int i, j, f;
+	int c, ret = -1;
+
+	spin_lock(&cpufreq_stats_lock);
+	for (c = 0; c < uid_nr_clusters; c++) {
+		if (uid_clusters[c].first_cpu == first) {
+			ret = c;
+			goto out;
+		}
+	}
+	if (uid_nr_clusters >= UID_MAX_CLUSTERS || !stat->state_num ||
+	    stat->state_num > UID_MAX_CLUSTER_FREQS)
+		goto out;
+
+	c = uid_nr_clusters;
+	cl = &uid_clusters[c];
+	cl->first_cpu = first;
+	cl->offset = uid_layout_size;
+	cl->count = stat->state_num;
+	cpumask_copy(&cl->cpus, policy->related_cpus);
+	/* Strictly increasing, as the readers of the header expect. */
+	for (i = 0; i < cl->count; i++) {
+		f = stat->freq_table[i];
+		for (j = i; j > 0 && cl->freqs[j - 1] > f; j--)
+			cl->freqs[j] = cl->freqs[j - 1];
+		cl->freqs[j] = f;
+	}
+	/* The cluster is complete before anyone can find it. */
+	smp_wmb();
+	for_each_cpu(i, &cl->cpus)
+		per_cpu(uid_cpu_cluster, i) = c;
+	WRITE_ONCE(uid_layout_size, uid_layout_size + cl->count);
+	WRITE_ONCE(uid_nr_clusters, c + 1);
+	cpumask_or(&uid_layout_cpus, &uid_layout_cpus, &cl->cpus);
+	if (cpumask_subset(cpu_possible_mask, &uid_layout_cpus)) {
+		smp_wmb();
+		WRITE_ONCE(uid_layout_complete, true);
+	}
+	ret = c;
+out:
+	spin_unlock(&cpufreq_stats_lock);
+	return ret;
+}
+
 static int __cpufreq_stats_create_table(struct cpufreq_policy *policy,
 		struct cpufreq_frequency_table *table, int count)
 {
@@ -1016,9 +1182,12 @@ static int __cpufreq_stats_create_table(struct cpufreq_policy *policy,
 			stat->freq_table[j++] = freq;
 	}
 	stat->state_num = j;
+	stat->uid_cluster = uid_register_cluster(policy, stat);
 	spin_lock(&cpufreq_stats_lock);
 	stat->last_time = get_jiffies_64();
 	atomic_set(&stat->cpu_freq_i, freq_table_get_index(stat, policy->cur));
+	atomic_set(&stat->uid_freq_i,
+		   uid_freq_index(stat->uid_cluster, policy->cur));
 	spin_unlock(&cpufreq_stats_lock);
 	return 0;
 error_alloc:
@@ -1326,6 +1495,9 @@ static int cpufreq_stat_notifier_trans(struct notifier_block *nb,
 
 	cpu_freq_old_i = atomic_read(&stat->cpu_freq_i);
 	cpu_freq_new_i = freq_table_get_index(stat, freq->new);
+	if (cpu_freq_new_i != -1)
+		atomic_set(&stat->uid_freq_i,
+			   uid_freq_index(stat->uid_cluster, freq->new));
 
 	all_freq_old_i = atomic_read(&stat->all_freq_i);
 	for (i = 0; i < all_freq_table->table_size; ++i) {
