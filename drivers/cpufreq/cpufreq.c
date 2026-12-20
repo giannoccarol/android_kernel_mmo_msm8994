@@ -885,6 +885,48 @@ static int cpufreq_add_dev_symlink(struct cpufreq_policy *policy)
 	return ret;
 }
 
+/*
+ * Newer kernels keep each policy in /sys/devices/system/cpu/cpufreq/policyN,
+ * N being its first CPU, and Android 14 and later read the CPU clusters from
+ * there (CpuScalingPolicyReader): without them the battery stats see a single
+ * fake CPU and leave the CPU out. Link policyN to the policy directory that
+ * 3.10 keeps under its CPU; the existing paths do not change.
+ */
+static void cpufreq_policy_link_name(struct cpufreq_policy *policy,
+				     char *name, size_t len)
+{
+	snprintf(name, len, "policy%u", cpumask_first(policy->related_cpus));
+}
+
+static bool cpufreq_policy_links_ready;
+
+static void cpufreq_add_policy_link(struct cpufreq_policy *policy)
+{
+	char name[16];
+
+	/*
+	 * The first policy comes before anything has put the global cpufreq
+	 * directory in sysfs: add it here, once, and keep it.
+	 */
+	if (!cpufreq_policy_links_ready) {
+		if (cpufreq_get_global_kobject())
+			return;
+		cpufreq_policy_links_ready = true;
+	}
+
+	cpufreq_policy_link_name(policy, name, sizeof(name));
+	if (sysfs_create_link(cpufreq_global_kobject, &policy->kobj, name))
+		pr_debug("cpufreq: no %s link\n", name);
+}
+
+static void cpufreq_remove_policy_link(struct cpufreq_policy *policy)
+{
+	char name[16];
+
+	cpufreq_policy_link_name(policy, name, sizeof(name));
+	sysfs_remove_link(cpufreq_global_kobject, name);
+}
+
 static int cpufreq_add_dev_interface(struct cpufreq_policy *policy,
 				     struct device *dev)
 {
@@ -925,6 +967,7 @@ static int cpufreq_add_dev_interface(struct cpufreq_policy *policy,
 	if (ret)
 		goto err_out_kobj_put;
 
+	cpufreq_add_policy_link(policy);
 	return ret;
 
 err_out_kobj_put:
@@ -1038,6 +1081,8 @@ static void cpufreq_policy_put_kobj(struct cpufreq_policy *policy)
 
 	blocking_notifier_call_chain(&cpufreq_policy_notifier_list,
 			CPUFREQ_REMOVE_POLICY, policy);
+
+	cpufreq_remove_policy_link(policy);
 
 	down_read(&policy->rwsem);
 	kobj = &policy->kobj;
