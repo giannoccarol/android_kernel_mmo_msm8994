@@ -998,8 +998,22 @@ static int mdss_fb_probe(struct platform_device *pdev)
 
 	/* android supports only one lcd-backlight/lcd for now */
 	if (!lcd_backlight_registered) {
-		backlight_led.brightness = mfd->panel_info->brightness_max;
+		u32 boot_bl;
+
+		/*
+		 * Without continuous splash nothing sets a backlight until
+		 * Android does, late in boot: the boot animation runs on a
+		 * dark panel. Start with 40% of the maximum, kept pending and
+		 * sent with the first frame like a level written early.
+		 */
+		backlight_led.brightness =
+			mfd->panel_info->brightness_max * 2 / 5;
 		backlight_led.max_brightness = mfd->panel_info->brightness_max;
+		MDSS_BRIGHT_TO_BL(boot_bl, backlight_led.brightness,
+				  mfd->panel_info->bl_max,
+				  mfd->panel_info->brightness_max);
+		if (!mfd->panel_info->cont_splash_enabled && boot_bl)
+			mfd->unset_bl_level = boot_bl;
 		if (led_classdev_register(&pdev->dev, &backlight_led))
 			pr_err("led_classdev_register failed\n");
 		else
@@ -1514,7 +1528,13 @@ static int mdss_fb_blank_blank(struct msm_fb_data_type *mfd,
 		if (mfd->disp_thread)
 			mdss_fb_stop_disp_thread(mfd);
 		mutex_lock(&mfd->bl_lock);
-		mdss_fb_set_backlight(mfd, 0);
+		/*
+		 * A level that never reached the panel (the boot level, or
+		 * one written before the first frame) stays pending: the
+		 * display is switched off and on again while booting.
+		 */
+		if (mfd->bl_updated)
+			mdss_fb_set_backlight(mfd, 0);
 		mfd->bl_updated = 0;
 		mutex_unlock(&mfd->bl_lock);
 	}
