@@ -4219,6 +4219,13 @@ static int synaptics_rmi4_probe(struct i2c_client *client,
 	rmi4_data->pm_suspended = false;
 	rmi4_data->dtap_time = F12_DTAP_MAX_TAP_TIME;
 	rmi4_data->dtap_dist = F12_DTAP_MAX_TAP_DIST;
+	/*
+	 * While the wake gesture is armed, let a lighter touch bring the
+	 * controller out of doze: with the firmware threshold (30) it missed
+	 * most double taps on cityman (1 of 5), with 10 it caught them all.
+	 * Restored to the firmware value when the gesture is disarmed.
+	 */
+	rmi4_data->doze_tune[F01_DOZE_THRESHOLD] = 10;
 	rmi4_data->wake_report = true;
 	rmi4_data->interactive = true;
 	rmi4_data->fb_unblanked = true;
