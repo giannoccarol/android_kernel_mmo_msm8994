@@ -89,6 +89,17 @@
 };
 
 /*
+ * The UC120 thresholds of cityman-usbc-probe.dtsi are the ones of a 950 XL. Every
+ * phone has its own in the DPP partition, a few codes around the nominal values:
+ * let the driver use the nominal ones.
+ */
+&spi_10 {
+	uc120@0 {
+		/delete-property/ microsoft,calibration;
+	};
+};
+
+/*
  * Until the UC120 driver reports the CC current of the USB-C port, let a
  * computer port supply up to 1.5 A instead of 500 mA, as on the 950 XL. The
  * PMI8994 AICL backs off on ports that cannot.
