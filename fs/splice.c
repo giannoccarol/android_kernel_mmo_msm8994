@@ -387,9 +387,6 @@ __generic_file_splice_read(struct file *in, loff_t *ppos,
 		index++;
 	}
 
-	if (unlikely(!(in->f_mode & FMODE_SPLICE_READ)))
-		return -EINVAL;
-
 	/*
 	 * Now loop over the map and see if we need to start IO on any
 	 * pages, fill in the partial map, etc.
@@ -636,6 +633,9 @@ ssize_t default_file_splice_read(struct file *in, loff_t *ppos,
 		.ops = &default_pipe_buf_ops,
 		.spd_release = spd_release_page,
 	};
+
+	if (unlikely(!(in->f_mode & FMODE_SPLICE_READ)))
+		return -EINVAL;
 
 	if (splice_grow_spd(pipe, &spd))
 		return -ENOMEM;
