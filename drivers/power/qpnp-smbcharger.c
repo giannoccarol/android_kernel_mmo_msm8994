@@ -250,6 +250,8 @@ struct smbchg_chip {
 	struct completion		aicl_rerun_done;
 	bool				disable_parallel_check;
 	bool				iusb_update_done;
+	struct delayed_work		usb_aicl_retry_work;
+	int				usb_aicl_retries;
 };
 
 enum print_reason {
@@ -3062,9 +3064,32 @@ static void check_battery_type(struct smbchg_chip *chip)
 
 #define AICL_BATT_LEVEL 80
 #define AICL_DIFF_LIMIT 1000 /* 1A */
-#define SDP_MAX_INPUT_MA 500
 #define CDP_MAX_INPUT_MA 1500
 #define DCP_MAX_INPUT_MA 3000
+#define USB_AICL_RETRY_MS 2000
+#define USB_AICL_MAX_RETRIES 6
+/*
+ * The AICL result of a PC port is below the current the host has granted:
+ * measure again, a few times and at longer and longer intervals.
+ */
+static void smbchg_usb_aicl_retry_work(struct work_struct *work)
+{
+	struct smbchg_chip *chip = container_of(work, struct smbchg_chip,
+						usb_aicl_retry_work.work);
+	int aicl_level = smbchg_get_aicl_level_ma(chip);
+
+	if (!is_usb_present(chip) || aicl_level >= chip->usb_target_current_ma
+			|| chip->usb_aicl_retries >= USB_AICL_MAX_RETRIES)
+		return;
+
+	pr_info("AICL at %d mA of %d, measuring again\n", aicl_level,
+						chip->usb_target_current_ma);
+	smbchg_rerun_aicl(chip);
+	chip->usb_aicl_retries++;
+	schedule_delayed_work(&chip->usb_aicl_retry_work,
+		msecs_to_jiffies(USB_AICL_RETRY_MS << chip->usb_aicl_retries));
+}
+
 static int smbchg_update_input_max(struct smbchg_chip *chip)
 {
 	union power_supply_propval prop = {0,};
@@ -3091,18 +3116,23 @@ static int smbchg_update_input_max(struct smbchg_chip *chip)
 	switch (prop.intval) {
 	case POWER_SUPPLY_TYPE_USB:
 		/*
+		 * The host has granted this current. A lower AICL level is
+		 * the one found while the port was still being identified:
+		 * AICL does not start again when the limit goes up, and
+		 * copying that level into the limit held the phone at 300 mA
+		 * until the next replug. The hardware never draws more than
+		 * its own level, so leave the limit alone and measure again.
+		 */
+		if (aicl_level < chip->usb_target_current_ma)
+			schedule_delayed_work(&chip->usb_aicl_retry_work,
+				msecs_to_jiffies(USB_AICL_RETRY_MS));
+		return 0;
+	case POWER_SUPPLY_TYPE_USB_CDP:
+		/*
 		 * If AICL result is too lower than target input current,
 		 * it might be caused by invalid cable. Use default input
 		 * current rather than AICL result in this case.
 		 */
-		if (chip->usb_target_current_ma - aicl_level > AICL_DIFF_LIMIT)
-			chip->usb_target_current_ma = SDP_MAX_INPUT_MA;
-		else if (chip->usb_target_current_ma > aicl_level)
-			chip->usb_target_current_ma = aicl_level;
-		else
-			return 0;
-		break;
-	case POWER_SUPPLY_TYPE_USB_CDP:
 		if (chip->usb_target_current_ma - aicl_level > AICL_DIFF_LIMIT)
 			chip->usb_target_current_ma = CDP_MAX_INPUT_MA;
 		else if (chip->usb_target_current_ma > aicl_level)
@@ -3930,6 +3960,8 @@ static void handle_usb_removal(struct smbchg_chip *chip)
 	}
 	chip->parallel.enabled_once = false;
 	chip->vbat_above_headroom = false;
+	cancel_delayed_work(&chip->usb_aicl_retry_work);
+	chip->usb_aicl_retries = 0;
 }
 
 static bool is_src_detect_high(struct smbchg_chip *chip)
@@ -6201,6 +6233,8 @@ static int smbchg_probe(struct spmi_device *spmi)
 	INIT_DELAYED_WORK(&chip->parallel_en_work,
 			smbchg_parallel_usb_en_work);
 	INIT_DELAYED_WORK(&chip->vfloat_adjust_work, smbchg_vfloat_adjust_work);
+	INIT_DELAYED_WORK(&chip->usb_aicl_retry_work,
+			smbchg_usb_aicl_retry_work);
 	if (!chip->disable_hvdcp)
 		INIT_DELAYED_WORK(&chip->hvdcp_det_work, smbchg_hvdcp_det_work);
 	chip->vadc_dev = vadc_dev;
