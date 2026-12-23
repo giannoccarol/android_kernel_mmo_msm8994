@@ -15,6 +15,7 @@
 #include "../qcom/msm8992.dtsi"
 #include "../qcom/msm8992-pinctrl.dtsi"
 #include "msm8992-chi.dtsi"
+#include "cityman-usbc-probe.dtsi"
 
 / {
 	model = "Microsoft Lumia 950";
@@ -62,9 +63,35 @@
 };
 
 /*
- * No Type-C driver reads the CC current of the USB-C port: let a computer port
- * supply up to 1.5 A instead of 500 mA, as on the 950 XL. The PMI8994 AICL
- * backs off on ports that cannot.
+ * USB-C: UC120, mux and ANX7816 are wired as on the 950 XL (same entries in the
+ * Windows SSDT of the two phones), so the nodes come from
+ * cityman-usbc-probe.dtsi. Only the function of the SPI10 data pins differs: 2
+ * on the MSM8992, 3 on the MSM8994.
+ */
+&tlmm_pinmux {
+	spi_10_data_active {
+		qcom,pin-func = <2>;
+	};
+
+	/*
+	 * TLMM 53 and 54 are WLAN bootstrap lines on the Qualcomm reference
+	 * board, SPI10 data lines of the UC120 here. The Windows tables of the
+	 * phone drive only WLAN_EN (TLMM 113) for the Wi-Fi.
+	 */
+	cnss_pins {
+		qcom,pins = <&gp 112>, <&gp 113>;
+		qcom,num-grp-pins = <2>;
+	};
+};
+
+&cnss {
+	wlan-bootstrap-gpio = <&msm_gpio 112 0>;
+};
+
+/*
+ * Until the UC120 driver reports the CC current of the USB-C port, let a
+ * computer port supply up to 1.5 A instead of 500 mA, as on the 950 XL. The
+ * PMI8994 AICL backs off on ports that cannot.
  */
 &usb3 {
 	qcom,default-cc-power-max-ma = <1500>;

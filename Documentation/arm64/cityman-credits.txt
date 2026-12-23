@@ -104,9 +104,10 @@ USB-C video path (test branches test/cityman-usbc-probe, -anx7816, -uc120)
 - Googulator and WOA-Project (github.com/WOA-Project/LumiaUSBC, 4abe9b5):
   the UC120 register access over SPI and its initialisation, used to probe
   the USB-C controller, and the VBUS/POL/AMSEL/EN roles of the mux GPIOs.
-- WOA-Project (github.com/WOA-Project/Lumia950XLPkg, AcpiTables/8994): the
-  ACPI tables of the 950 XL, where the bus addresses, GPIOs and PEP power
-  sequences of the UC120, the mux and the bridge come from.
+- WOA-Project (github.com/WOA-Project/Lumia950XLPkg, AcpiTables/8994 and
+  8992): the ACPI tables of the 950 XL and of the 950, where the bus
+  addresses, GPIOs and PEP power sequences of the UC120, the mux and the
+  bridge come from.
 - Bingxing Wang (imbushuo) and Gustave Monce (gus33), WOA-Project
   (github.com/WOA-Project/Ice5Lp2k, 7f1d597): the reimplementation of the
   Windows UC120 PHY driver, whose structure and IOCTL names helped read the

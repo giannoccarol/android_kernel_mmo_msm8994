@@ -6,6 +6,8 @@
  *  - mux (MSHW1009): PMI8994 GPIO 5, 8, 9, 10;
  *  - Analogix ANX7816 (MSHW1007): HDMI to DisplayPort bridge on I2C11,
  *    power PMI8994 GPIO 6/7.
+ * Shared with the Lumia 950 (msm8992-mmo-talkman.dts), whose SSDT describes the
+ * same parts on the same buses and pins.
  * The file name is kept from the first probing branch.
  */
 
