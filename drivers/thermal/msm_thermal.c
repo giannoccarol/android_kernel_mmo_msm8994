@@ -1192,6 +1192,15 @@ static int __ref init_cluster_freq_table(void)
 			}
 		}
 		if (!freq_table_ptr) {
+			/*
+			 * Cluster still off. Its table is known anyway: do not
+			 * switch it on and off again only to read it.
+			 */
+			policy = NULL;
+			freq_table_ptr = cpufreq_frequency_get_table(
+					first_cpu(cluster_ptr->cluster_cores));
+		}
+		if (!freq_table_ptr) {
 			_cpu = first_cpu(cluster_ptr->cluster_cores);
 			pr_debug(
 			"Online cpu%d in cluster%d to read cpufreq table\n",

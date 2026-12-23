@@ -471,6 +471,20 @@ static struct platform_driver msm_cpufreq_plat_driver = {
 	},
 };
 
+/*
+ * Publish the frequency table of every CPU, also of those that are still
+ * offline: msm_thermal needs the table of the big cluster long before
+ * userspace brings it online.
+ */
+static void __init msm_cpufreq_publish_tables(void)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu)
+		cpufreq_frequency_table_get_attr(per_cpu(freq_table, cpu),
+						 cpu);
+}
+
 static int __init msm_cpufreq_register(void)
 {
 	int cpu, rc;
@@ -491,6 +505,7 @@ static int __init msm_cpufreq_register(void)
 		return rc;
 	}
 
+	msm_cpufreq_publish_tables();
 	register_pm_notifier(&msm_cpufreq_pm_notifier);
 	return cpufreq_register_driver(&msm_cpufreq_driver);
 }
