@@ -23,3 +23,63 @@
 	qcom,board-id = <26 0>;
 	qcom,pmic-id = <0x20009 0x2000a 0x0 0x0>;
 };
+
+/*
+ * microSD (sdhc_2). The card detect line (PM8994 GPIO 8) is high with a card in
+ * the tray, as on the Lumia 950 XL. hraj9258 measured it on a Lumia 950
+ * (android_kernel_mmo_msm8994, talkman-cam-clean, ee9f9dbea62), together with
+ * the I/O rail: LDO13 feeds only the card, and the 1.85 V floor of
+ * common/regulator.dtsi makes the 1.8 V request of the UHS switch fail.
+ */
+&sdhc_2 {
+	cd-gpios = <&pm8994_gpios 8 0x0>;	/* active high */
+};
+
+&pm8994_l13 {
+	regulator-min-microvolt = <1800000>;
+};
+
+/*
+ * CPU thermal limits, as in cityman-thermal.dtsi for the 950 XL: the CAF limits
+ * of msm8992.dtsi rely on the userspace thermal-engine and poll one A53 sensor
+ * only. Here the kernel polls the sensors of all six cores, steps the A57
+ * cluster (cpu4-5) down from 75 C, caps it at 1.248 GHz from 85 C and takes a
+ * core offline at 95 C. The 115 C reset, BCL and LMH limits are unchanged.
+ */
+&soc {
+	qcom,msm-thermal {
+		qcom,poll-cpu-sensors;
+		qcom,limit-temp = <75>;
+		qcom,temp-hysteresis = <5>;
+		qcom,freq-step = <1>;
+		qcom,freq-control-mask = <0x30>;
+		qcom,freq-mitigation-temp = <85>;
+		qcom,freq-mitigation-temp-hysteresis = <5>;
+		qcom,freq-mitigation-value = <1248000>;
+		qcom,hotplug-temp = <95>;
+		qcom,hotplug-temp-hysteresis = <20>;
+	};
+};
+
+/*
+ * No Type-C driver reads the CC current of the USB-C port: let a computer port
+ * supply up to 1.5 A instead of 500 mA, as on the 950 XL. The PMI8994 AICL
+ * backs off on ports that cannot.
+ */
+&usb3 {
+	qcom,default-cc-power-max-ma = <1500>;
+};
+
+/*
+ * The PMI8994 torch channels drive the IR illuminator of the iris camera on the
+ * 950 XL, and the Lumia 950 has the same camera (its visible flash is a separate
+ * controller on the camera I2C bus). Switch each channel off 100 ms after its
+ * last write, so a crashed client cannot leave the IR LED lit.
+ */
+&pmi8994_torch0 {
+	qcom,auto-off-ms = <100>;
+};
+
+&pmi8994_torch1 {
+	qcom,auto-off-ms = <100>;
+};

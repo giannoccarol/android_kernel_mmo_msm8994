@@ -1,7 +1,12 @@
 microsoft,microsoft_bvt5e_3000mah {
        qcom,max-voltage-uv = <4400000>;
        qcom,nom-batt-capacity-mah = <3000>;
-       qcom,batt-id-kohm = <330>;
+       /*
+        * 330 kOhm is the original BV-T5E (Windows provisioning data). 47 kOhm
+        * is a replacement pack measured by hraj9258 on a Lumia 950 (56808d5d492):
+        * without a match the fuel gauge has no profile and stays at 50%.
+        */
+       qcom,batt-id-kohm = <330 47>;
        qcom,battery-beta = <4050>;
        qcom,battery-type = "microsoft_bvt5e_3000mah";
 	qcom,chg-rslow-comp-c1 = <2897>;
