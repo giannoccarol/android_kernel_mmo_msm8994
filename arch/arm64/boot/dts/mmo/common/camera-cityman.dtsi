@@ -1,5 +1,9 @@
 /*
- * Lumia 950 XL (cityman) camera sensors.
+ * Lumia 950 XL (cityman) and Lumia 950 (talkman) camera sensors.
+ *
+ * The two phones have the same modules, rails, GPIOs and CCI addresses: on the
+ * 950 they were measured by hraj9258 (android_kernel_mmo_msm8994,
+ * talkman-cam-clean, msm8992-talkman-camera.dtsi) and archienz (CSI lanes).
  *
  * Replaces qcom/msm8994-camera-sensor-mtp.dtsi. The MTP nodes describe
  * IMX214/OV4688 boards: their rails (L27/L17/L3), the rear2 slot on
