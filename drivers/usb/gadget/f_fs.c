@@ -1090,6 +1090,7 @@ static int ffs_copy_to_iovec(const struct iovec *iov, unsigned long nr_segs,
 
 static void ffs_io_data_free(struct ffs_io_data *io_data)
 {
+	mmdrop(io_data->mm);
 	kfree(io_data->data);
 	kfree(io_data->iovec);
 	kfree(io_data);
@@ -1105,7 +1106,7 @@ static void ffs_user_copy_worker(struct work_struct *work)
 						   work);
 	struct usb_request *req = io_data->req;
 	struct kiocb *kiocb = io_data->kiocb;
-	long ret = req->status ? req->status : req->actual;
+	long ret = req->status ? (long)req->status : (long)req->actual;
 	unsigned long flags;
 
 	if (io_data->read && ret > 0) {
@@ -1113,12 +1114,16 @@ static void ffs_user_copy_worker(struct work_struct *work)
 			pr_err("%s: more data (%ld) received than requested (%zu)\n",
 			       __func__, ret, io_data->len);
 			ret = -EOVERFLOW;
+		} else if (!atomic_inc_not_zero(&io_data->mm->mm_users)) {
+			/* The submitter has exited: its memory is gone */
+			ret = -EFAULT;
 		} else {
 			use_mm(io_data->mm);
 			if (ffs_copy_to_iovec(io_data->iovec, io_data->nr_segs,
 					      io_data->data, ret))
 				ret = -EFAULT;
 			unuse_mm(io_data->mm);
+			mmput(io_data->mm);
 		}
 	}
 
@@ -1358,7 +1363,6 @@ static ssize_t ffs_epfile_aio_rw(struct kiocb *kiocb,
 	io_data->kiocb   = kiocb;
 	io_data->nr_segs = nr_segs;
 	io_data->len     = iov_length(iovec, nr_segs);
-	io_data->mm      = current->mm;
 
 	/* Reads complete after this call returns: keep our own iovec */
 	io_data->iovec = kmemdup(iovec, nr_segs * sizeof(*iovec), GFP_KERNEL);
@@ -1366,6 +1370,14 @@ static ssize_t ffs_epfile_aio_rw(struct kiocb *kiocb,
 		kfree(io_data);
 		return -ENOMEM;
 	}
+
+	/*
+	 * Keep the mm_struct, not the address space: exit_aio() does not wait
+	 * for the transfers here, so one can complete after its process has
+	 * exited.
+	 */
+	io_data->mm = current->mm;
+	atomic_inc(&io_data->mm->mm_count);
 
 	kiocb->private = io_data;
 	kiocb_set_cancel_fn(kiocb, ffs_aio_cancel);
