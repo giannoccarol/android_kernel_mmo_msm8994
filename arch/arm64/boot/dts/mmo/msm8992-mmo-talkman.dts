@@ -93,6 +93,15 @@
 };
 
 /*
+ * L23 feeds only the rear camera's focus actuator (cam_vaf). Kept always on,
+ * it powers the actuator while the camera is closed and its driver has not
+ * set it up, and the voice coil whistles, as on the Lumia 950 XL.
+ */
+&pm8994_l23 {
+	/delete-property/ regulator-always-on;
+};
+
+/*
  * The UC120 thresholds of cityman-usbc-probe.dtsi are the ones of a 950 XL. Every
  * phone has its own in the DPP partition, a few codes around the nominal values:
  * let the driver use the nominal ones.
