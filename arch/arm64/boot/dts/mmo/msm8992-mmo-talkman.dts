@@ -86,6 +86,10 @@
 
 &cnss {
 	wlan-bootstrap-gpio = <&msm_gpio 112 0>;
+
+	/* The stock MPSS asserts in coex_qmb.c with the WLAN WCI-2 coexistence on,
+	 * as on the Lumia 950 XL. */
+	qcom,wlan-no-modem-coex;
 };
 
 /*
