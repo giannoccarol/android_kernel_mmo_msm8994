@@ -5,9 +5,10 @@
  * The Lumia MPSS leaves the USIM application DETECTED until a client opens
  * the primary GW provisioning session, and keeps it out of READY until the
  * client confirms the subscription. Android's RIL does neither, so this
- * helper does both through the existing qmuxd (libqmi_cci), then, with
- * --activate-radio, enables the primary NAS subscription once per
- * SIM-ready/radio-online transition.
+ * helper does both through the existing qmuxd (libqmi_cci) and, with
+ * --activate-radio, enables the primary NAS subscription whenever the modem
+ * is online. Without a ready card too: with no subscription active the modem
+ * looks for no cell at all, so there would be no emergency calls.
  *
  * On a dual SIM phone (persist.radio.multisim.config=dsds, set at boot for
  * the RM-1116 and RM-1118) the second card gets the same two steps on the
@@ -384,8 +385,22 @@ static int open_client(void *object, void *params, void **client)
 /* The NAS and DMS clients used to enable the radio subscriptions. */
 struct radio {
 	void *nas, *dms, *nas_object, *dms_object, *nas_params, *dms_params;
-	unsigned int attempted;		/* mask last tried while online */
+	unsigned int enabled;		/* mask found or set while online */
+	struct retry retry;
+	time_t next;			/* next check without a ready card */
 };
+
+/*
+ * Look at the modem's mask again: it went offline or a card changed state.
+ * Without a ready card wait a little first: the modem may still be starting
+ * its services, and waiting for them would delay the card.
+ */
+static void recheck_radio(struct radio *r)
+{
+	r->enabled = 0;
+	r->next = now_s() + POLL_RADIO_PENDING_S;
+	retry_reset(&r->retry);
+}
 
 static void release_radio(struct radio *r)
 {
@@ -397,14 +412,14 @@ static void release_radio(struct radio *r)
 		qmi_release(r->dms);
 		r->dms = NULL;
 	}
-	r->attempted = 0;
+	r->enabled = 0;
 }
 
 /*
  * Enable the NAS subscriptions in WANT once the modem is online, following
- * Android's radio power decision (DMS is never forced online): one attempt
- * per change of WANT or of the online state, not a loop. Returns the poll
- * interval in seconds.
+ * Android's radio power decision (DMS is never forced online): a few tries
+ * per change of WANT, of a card or of the online state, not a loop. Returns
+ * the poll interval in seconds.
  */
 static unsigned int activate_radio(struct radio *r, unsigned int want)
 {
@@ -426,35 +441,54 @@ static unsigned int activate_radio(struct radio *r, unsigned int want)
 	if (!mode || n != 1)
 		goto drop;
 	if (*mode != DMS_MODE_ONLINE) {
-		r->attempted = 0;
+		recheck_radio(r);
 		return POLL_STABLE_S;
 	}
-	if (r->attempted == want)
+	if (r->enabled == want)
 		return POLL_STABLE_S;
+	if (!retry_due(&r->retry, "Radio subscription"))
+		return r->retry.tries < MAX_RETRIES ? POLL_RADIO_PENDING_S :
+						      POLL_STABLE_S;
 
-	r->attempted = want;
-	if (request(r->nas, QMI_NAS_GET_ACTIVE_SUBSCRIPTIONS, NULL, 0))
+	if (request(r->nas, QMI_NAS_GET_ACTIVE_SUBSCRIPTIONS, NULL, 0) ||
+	    !(mask = find_tlv(TLV_GET_ACTIVE_SUBS, &n)) || n != 8) {
+		retry_failed(&r->retry);
 		goto drop;
-	mask = find_tlv(TLV_GET_ACTIVE_SUBS, &n);
-	if (!mask || n != 8)
-		goto drop;
+	}
 	memcpy(active + 3, mask, 8);
 	if ((active[3] & want) != want) {
 		active[3] |= want;
-		if (!request(r->nas, QMI_NAS_SET_ACTIVE_SUBSCRIPTIONS, active,
-			     sizeof(active)))
-			LOG("%s radio subscription%s enabled",
-			    want == SUBS_PRIMARY ? "Primary" :
-			    want == SUBS_SECONDARY ? "Secondary" :
-			    "Primary and secondary",
-			    want == (SUBS_PRIMARY | SUBS_SECONDARY) ? "s" : "");
+		if (request(r->nas, QMI_NAS_SET_ACTIVE_SUBSCRIPTIONS, active,
+			    sizeof(active))) {
+			retry_failed(&r->retry);
+			return POLL_RADIO_PENDING_S;
+		}
+		LOG("%s radio subscription%s enabled",
+		    want == SUBS_PRIMARY ? "Primary" :
+		    want == SUBS_SECONDARY ? "Secondary" :
+		    "Primary and secondary",
+		    want == (SUBS_PRIMARY | SUBS_SECONDARY) ? "s" : "");
 	}
+	r->enabled = want;
 	return POLL_STABLE_S;
 
 drop:
 	/* Usually a modem restart: reopen the clients next round. */
 	release_radio(r);
 	return POLL_RADIO_PENDING_S;
+}
+
+/*
+ * No card is ready: none in the phone, or its PIN not entered yet. Keep the
+ * primary subscription on for emergency calls. The loop turns fast while a
+ * PIN is typed, so ask the modem only every few seconds.
+ */
+static void radio_without_card(struct radio *r)
+{
+	if (now_s() < r->next)
+		return;
+	activate_radio(r, SUBS_PRIMARY);
+	r->next = now_s() + POLL_RADIO_PENDING_S;
 }
 
 int main(int argc, char **argv)
@@ -543,6 +577,8 @@ int main(int argc, char **argv)
 			 */
 			if (++failures == 30)
 				break;
+			release_radio(&r);
+			recheck_radio(&r);
 			qmi_release(uim);
 			uim = NULL;
 			usleep(500 * 1000);
@@ -590,6 +626,7 @@ int main(int argc, char **argv)
 					last_signature2 = s2;
 					retry_reset(&activation2);
 					retry_reset(&subscription2);
+					recheck_radio(&r);
 				}
 				ready2 = usim2.state == APP_STATE_READY;
 				if (!observe)
@@ -617,15 +654,19 @@ int main(int argc, char **argv)
 			if (!no_usim_logged) {
 				LOG("No present USIM application");
 				no_usim_logged = 1;
+				recheck_radio(&r);
 			}
 			if (observe)
 				break;
-			/* Dual SIM with a card in the second slot only. */
 			poll = POLL_NO_USIM_S;
-			if (radio && ready2)
+			if (radio && ready2) {
+				/* Dual SIM with a card in the second slot only. */
 				poll = activate_radio(&r, SUBS_SECONDARY);
-			else
-				release_radio(&r);
+			} else if (radio) {
+				radio_without_card(&r);
+				if (!r.enabled)
+					poll = POLL_RADIO_PENDING_S;
+			}
 			if (pending2)
 				usleep(POLL_TRANSITION_MS * 1000);
 			else
@@ -646,6 +687,7 @@ int main(int argc, char **argv)
 			/* A new state earns the rejected requests new tries. */
 			retry_reset(&activation);
 			retry_reset(&subscription);
+			recheck_radio(&r);
 		}
 
 		if (usim.state == APP_STATE_READY) {
@@ -660,8 +702,8 @@ int main(int argc, char **argv)
 
 		if (radio && ready2)
 			activate_radio(&r, SUBS_SECONDARY);
-		else
-			release_radio(&r);
+		else if (radio)
+			radio_without_card(&r);
 		if (observe) {
 			done = 0;
 			break;

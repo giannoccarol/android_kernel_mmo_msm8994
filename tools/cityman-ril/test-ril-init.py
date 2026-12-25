@@ -65,7 +65,8 @@ int main(void) { printf("result=%d\n", qcci_qmi_vs_nv_init()); return 0; }
 
         cases = [
             ("Cityman ROM hardware property is enough", None, None, True, -1, "cityman"),
-            ("other hardware property falls back to SoC check", "251\n", "1", True, 42, "talkman"),
+            ("Talkman ROM hardware property is enough", None, None, True, -1, "talkman"),
+            ("other hardware property falls back to SoC check", "251\n", "1", True, 42, "bullhead"),
             ("Cityman preserves unavailable result", "207\n", "1", True, -1),
             ("different SoC forwards vendor init", "251\n", "1", True, 42),
             ("different DT index forwards", "207\n", "2", True, 42),

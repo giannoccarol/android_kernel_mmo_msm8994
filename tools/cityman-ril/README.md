@@ -84,8 +84,11 @@ substitute for measuring Android boot and verifying LTE/Wi-Fi afterward.
 The helper is Cityman-gated and does not enter a PIN. Its `--observe-only` option
 does not activate/publish the SIM. Without options it exits at READY. The init
 service uses `--activate-radio`: it stays alive, enables the primary NAS
-subscription once per SIM-ready/radio-online transition, and retains its NAS/DMS
-clients. It only queries DMS power state; it never forces DMS online or disables
+subscription whenever the radio is online, and retains its NAS/DMS clients.
+It does so without a ready SIM too (none in the phone, or its PIN not entered):
+with no subscription active the modem looks for no cell, and there would be no
+emergency calls. The request waits 5 s after the last change of the card, so
+that it never delays the SIM. It only queries DMS power state; it never forces DMS online or disables
 Android airplane mode. The active-subscription mask preserves any existing bits.
 The disabled init service starts when qmuxd runs and restarts after an exit.
 An invalid command-line option is rejected. The fallback device check requires
@@ -200,8 +203,10 @@ as a transport or registration workaround.
 - Provisioning (0x0038) and Subscription OK (0x0040) are retried at most three
   times (5/15/45 s backoff), then only observed until the USIM state changes.
   Re-sending 0x0038 in a loop resets the SMD channel and drops the SIM.
+- The radio subscription gets three tries as well, again after each change of
+  the card or of the radio state and after a modem restart.
 - Once the radio subscription is handled and the state is stable, the helper
-  polls every 30 s. While the card waits for the PIN/PUK it polls every
+  polls every 30 s, or every 10 s without a card. While the card waits for the PIN/PUK it polls every
   500 ms, and every 250 ms in the other transitional states. A failing DMS/NAS request reopens those
   clients instead of exiting.
 - The helper runs as `radio` instead of root. All helpers share
@@ -209,8 +214,10 @@ as a transport or registration workaround.
   `ro.boot.dtb_idx=1`.
 - `libcityman_ds_target` also answers `__system_property_get()`;
   `__system_property_read_callback()` readers remain uncovered.
-- Host tests: `test-ril-init.py` (10 checks) and `test-uim-parse.py` (9 parser
-  checks).
+- Host tests: `test-ril-init.py` (11 checks), `test-uim-parse.py` (28 parser
+  checks) and `test-uim-radio.py`, which runs the whole helper against a
+  simulated modem and clock (18 checks: no card, PIN pending, airplane mode,
+  refused requests, modem restart, dual SIM).
 
 PIN prompt shown twice (Android 16 log of 30/10/2026): after a correct PIN the
 modem moves the USIM to the personalization check (QMI app state 4, Android's
